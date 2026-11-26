@@ -12,6 +12,7 @@ import type { ApplicationStatus, PriceBand } from "../app/lib/constants";
 import { connectDb } from "../app/lib/db.server";
 import { loadEnv } from "../app/lib/env.server";
 import { Application, Market, Pitch, User } from "../app/lib/models.server";
+import { retentionDate } from "../app/lib/retention";
 
 const DAY = 24 * 60 * 60 * 1000;
 const day = (iso: string, time = "12:00:00") => new Date(`${iso}T${time}Z`);
@@ -353,7 +354,7 @@ async function addApplications(
       },
       history,
       deletionRequestedAt: a.deletionRequested ? new Date(now - DAY) : null,
-      retainUntil: new Date(marketEnd.getTime() + 365 * DAY),
+      retainUntil: retentionDate(marketEnd),
       createdAt: submittedAt,
     });
     if (a.pitch) {

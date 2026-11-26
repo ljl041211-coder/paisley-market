@@ -18,9 +18,8 @@ import type {
   PitchDTO,
   StallDTO,
 } from "./types";
+import { retentionDate } from "./retention";
 import { slugify } from "./validation";
-
-const DAY = 24 * 60 * 60 * 1000;
 
 function toMarketDTO(m: IMarket): MarketDTO {
   return {
@@ -316,7 +315,7 @@ export async function createApplication(market: MarketDTO, input: ApplicationInp
         consent: { privacyAcceptedAt: now, publicListing, marketing },
         history: [{ status: "submitted", at: now, by: "Trader", note: "Application submitted online" }],
         // Kept for 12 months after the market ends, then deleted automatically.
-        retainUntil: new Date(new Date(market.endDate).getTime() + 365 * DAY),
+        retainUntil: retentionDate(market.endDate),
       });
       return reference;
     } catch (error) {
