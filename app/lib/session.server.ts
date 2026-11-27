@@ -3,6 +3,9 @@ import { createCookieSessionStorage, redirect, type SessionStorage } from "react
 import { connectDb } from "./db.server";
 import { isProduction, loadEnv } from "./env.server";
 import { User, type IUser } from "./models.server";
+import { pagePath } from "./next-path";
+
+export { safeNext } from "./next-path";
 
 type SessionData = { userId: string };
 
@@ -58,8 +61,7 @@ export async function getAdmin(request: Request): Promise<AdminUser | null> {
 export async function requireAdmin(request: Request): Promise<AdminUser> {
   const admin = await getAdmin(request);
   if (admin) return admin;
-  const url = new URL(request.url);
-  throw redirect(`/admin/login?next=${encodeURIComponent(url.pathname + url.search)}`);
+  throw redirect(`/admin/login?next=${encodeURIComponent(pagePath(new URL(request.url)))}`);
 }
 
 // Compared against when the email is unknown, so a wrong email takes as long
@@ -74,10 +76,6 @@ export async function verifyLogin(email: string, password: string): Promise<Admi
   return { id: String(user._id), name: user.name, email: user.email };
 }
 
-/** Only allow redirects back into the admin area after signing in. */
-export function safeNext(next: string | null) {
-  return next && next.startsWith("/admin") && !next.startsWith("/admin/login") ? next : "/admin";
-}
 
 export async function createAdminSession(request: Request, admin: AdminUser, next: string) {
   const session = await getStorage().getSession();
