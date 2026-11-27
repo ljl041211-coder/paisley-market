@@ -15,9 +15,8 @@ export async function action({ request }: Route.ActionArgs) {
   );
   if (!application) throw data("We could not find that application.", { status: 404 });
 
-  // Internal ids and the team's private notes are not the trader's data.
-  const { id, marketId, pitchId, adminNotes, ...personal } = application;
-  const body = JSON.stringify({ exportedAt: new Date(), application: personal }, null, 2);
+  // findTraderApplication already leaves out internal ids and the team's notes.
+  const body = JSON.stringify({ exportedAt: new Date(), application }, null, 2);
 
   return new Response(body, {
     headers: {

@@ -47,12 +47,23 @@ export function Layout({ children }: { children: React.ReactNode }) {
         <Meta />
         <Links />
         {rootData?.umami ? (
-          <script
-            defer
-            src={rootData.umami.scriptUrl}
-            data-website-id={rootData.umami.websiteId}
-            data-do-not-track="true"
-          />
+          <>
+            {/* Statistics are for the public pages only: nothing is sent from the organiser area. */}
+            <script
+              dangerouslySetInnerHTML={{
+                __html:
+                  "window.umamiBeforeSend=function(type,payload){return location.pathname.indexOf('/admin')===0?false:payload};",
+              }}
+            />
+            <script
+              defer
+              src={rootData.umami.scriptUrl}
+              data-website-id={rootData.umami.websiteId}
+              data-do-not-track="true"
+              data-exclude-search="true"
+              data-before-send="umamiBeforeSend"
+            />
+          </>
         ) : null}
       </head>
       <body>

@@ -19,7 +19,49 @@ import type {
   StallDTO,
 } from "./types";
 import { retentionDate } from "./retention";
+import { toTraderView, type TraderApplicationDTO } from "./trader-view";
 import { slugify } from "./validation";
+
+const HOUR = 60 * 60 * 1000;
+let lastCleanup = 0;
+
+/** Connects to the database and, at most once an hour, removes expired records. */
+async function ready() {
+  await connectDb();
+  if (Date.now() - lastCleanup < HOUR) return;
+  lastCleanup = Date.now();
+  try {
+    await purgeExpiredApplications();
+  } catch (error) {
+    lastCleanup = 0; // try again on the next request
+    console.error("Clean-up of expired applications failed", error);
+  }
+}
+
+/**
+ * Deletes applications whose retention date has passed and frees their pitches.
+ * The TTL index on retainUntil remains as a backstop; if it removes an
+ * application first, the second step frees any pitch still pointing at it.
+ */
+export async function purgeExpiredApplications(now = new Date()) {
+  await connectDb();
+  const expired = await Application.find({ retainUntil: { $lte: now } }).select("_id").lean();
+  const expiredIds = expired.map((a) => a._id);
+  if (expiredIds.length > 0) {
+    await Pitch.updateMany({ application: { $in: expiredIds } }, { $set: { application: null } });
+    await Application.deleteMany({ _id: { $in: expiredIds } });
+  }
+
+  const held = await Pitch.find({ application: { $ne: null } }).select("application").lean();
+  const heldIds = [...new Set(held.map((p) => String(p.application)))];
+  const existing = await Application.find({ _id: { $in: heldIds } }).select("_id").lean();
+  const live = new Set(existing.map((a) => String(a._id)));
+  const orphanIds = heldIds.filter((id) => !live.has(id));
+  if (orphanIds.length > 0) {
+    await Pitch.updateMany({ application: { $in: orphanIds } }, { $set: { application: null } });
+  }
+  return { deleted: expiredIds.length, released: orphanIds.length };
+}
 
 function toMarketDTO(m: IMarket): MarketDTO {
   return {
@@ -97,20 +139,20 @@ function escapeRegex(value: string) {
 }
 
 export async function listMarkets(): Promise<MarketDTO[]> {
-  await connectDb();
+  await ready();
   const markets = await Market.find().sort({ startDate: 1 }).lean<IMarket[]>();
   return markets.map(toMarketDTO);
 }
 
 export async function getMarket(slug: string): Promise<MarketDTO | null> {
-  await connectDb();
+  await ready();
   const market = await Market.findOne({ slug: slug.toLowerCase() }).lean<IMarket>();
   return market ? toMarketDTO(market) : null;
 }
 
 /** The market shown when someone opens the site's root address. */
 export async function getFeaturedMarket(): Promise<MarketDTO | null> {
-  await connectDb();
+  await ready();
   const market =
     (await Market.findOne({ featured: true }).sort({ startDate: 1 }).lean<IMarket>()) ??
     (await Market.findOne().sort({ startDate: 1 }).lean<IMarket>());
@@ -118,7 +160,7 @@ export async function getFeaturedMarket(): Promise<MarketDTO | null> {
 }
 
 export async function updateMarket(slug: string, input: MarketInput): Promise<void> {
-  await connectDb();
+  await ready();
   if (input.featured) {
     // Only one market can be the front page.
     await Market.updateMany({ slug: { $ne: slug } }, { $set: { featured: false } });
@@ -136,7 +178,7 @@ export async function createMarket(
   input: MarketInput,
   options: NewMarketOptions,
 ): Promise<{ slug: string } | { error: string }> {
-  await connectDb();
+  await ready();
   const slug = slugify(input.name);
   if (!slug) return { error: "The name must contain some letters or numbers" };
   if (await Market.exists({ slug })) {
@@ -200,7 +242,7 @@ export async function createMarket(
 }
 
 export async function getPitchCounts(marketId: string) {
-  await connectDb();
+  await ready();
   const [total, taken] = await Promise.all([
     Pitch.countDocuments({ market: marketId }),
     Pitch.countDocuments({ market: marketId, application: { $ne: null } }),
@@ -210,7 +252,7 @@ export async function getPitchCounts(marketId: string) {
 
 /** Pitches for the public map. Trader names appear only with their consent. */
 export async function listPitches(marketId: string): Promise<PitchDTO[]> {
-  await connectDb();
+  await ready();
   const pitches = await Pitch.find({ market: marketId }).sort({ code: 1 }).lean<IPitch[]>();
   const holderIds = pitches.map((p) => p.application).filter((id) => id !== null);
   const holders = await Application.find({
@@ -254,7 +296,7 @@ export interface StallFilters {
 
 /** Approved traders who agreed to appear in the public directory. */
 export async function listStalls(marketId: string, filters: StallFilters): Promise<StallDTO[]> {
-  await connectDb();
+  await ready();
   const query: Record<string, unknown> = {
     market: marketId,
     status: "approved",
@@ -299,7 +341,7 @@ function makeReference(marketSlug: string) {
 }
 
 export async function createApplication(market: MarketDTO, input: ApplicationInput): Promise<string> {
-  await connectDb();
+  await ready();
   const now = new Date();
   const { publicListing, marketing, ...fields } = input;
 
@@ -347,14 +389,18 @@ function traderFilter(reference: string, email: string) {
 }
 
 /** A trader proves an application is theirs with its reference and their email. */
-export async function findTraderApplication(reference: string, email: string) {
+export async function findTraderApplication(
+  reference: string,
+  email: string,
+): Promise<TraderApplicationDTO | null> {
   if (!reference.trim() || !email.trim()) return null;
-  await connectDb();
-  return loadApplication(traderFilter(reference, email));
+  await ready();
+  const application = await loadApplication(traderFilter(reference, email));
+  return application ? toTraderView(application) : null;
 }
 
 export async function withdrawApplication(reference: string, email: string): Promise<boolean> {
-  await connectDb();
+  await ready();
   const application = await Application.findOneAndUpdate(
     { ...traderFilter(reference, email), status: { $in: ["submitted", "approved", "waitlisted"] } },
     {
@@ -370,7 +416,7 @@ export async function withdrawApplication(reference: string, email: string): Pro
 }
 
 export async function requestDeletion(reference: string, email: string): Promise<boolean> {
-  await connectDb();
+  await ready();
   const result = await Application.updateOne(
     { ...traderFilter(reference, email), deletionRequestedAt: null },
     { $set: { deletionRequestedAt: new Date() } },
@@ -385,7 +431,7 @@ export interface AdminOverview {
 }
 
 export async function adminOverview(marketId: string): Promise<AdminOverview> {
-  await connectDb();
+  await ready();
   const counts = await Promise.all(
     STATUSES.map((status) => Application.countDocuments({ market: marketId, status })),
   );
@@ -407,7 +453,7 @@ export async function adminListApplications(
   marketId: string,
   status?: ApplicationStatus,
 ): Promise<ApplicationDTO[]> {
-  await connectDb();
+  await ready();
   const query: Record<string, unknown> = { market: marketId };
   if (status) query.status = status;
   const applications = await Application.find(query).sort({ createdAt: -1 }).lean<IApplication[]>();
@@ -420,12 +466,12 @@ export async function adminListApplications(
 
 export async function adminGetApplication(id: string): Promise<ApplicationDTO | null> {
   if (!mongoose.isValidObjectId(id)) return null;
-  await connectDb();
+  await ready();
   return loadApplication({ _id: id });
 }
 
 export async function adminFreePitches(marketId: string) {
-  await connectDb();
+  await ready();
   const pitches = await Pitch.find({ market: marketId, application: null })
     .sort({ code: 1 })
     .lean<IPitch[]>();
@@ -444,7 +490,7 @@ export async function adminDecide(
   note: string,
   adminName: string,
 ): Promise<void> {
-  await connectDb();
+  await ready();
   await Application.updateOne(
     { _id: id, erasedAt: null },
     {
@@ -459,7 +505,7 @@ export async function adminDecide(
 }
 
 export async function adminSaveNotes(id: string, notes: string): Promise<void> {
-  await connectDb();
+  await ready();
   await Application.updateOne({ _id: id }, { $set: { adminNotes: notes.trim().slice(0, 1000) } });
 }
 
@@ -468,7 +514,7 @@ export async function adminAssignPitch(
   id: string,
   pitchId: string,
 ): Promise<{ ok: true } | { ok: false; error: string }> {
-  await connectDb();
+  await ready();
   const application = await Application.findById(id).select("status market").lean<IApplication>();
   if (!application) return { ok: false, error: "Application not found" };
 
@@ -501,7 +547,7 @@ export async function adminAssignPitch(
  * trader but keeps an anonymous record so the market's totals stay correct.
  */
 export async function adminErase(id: string, adminName: string): Promise<void> {
-  await connectDb();
+  await ready();
   const now = new Date();
   await Application.updateOne(
     { _id: id },
